@@ -88,7 +88,7 @@ test('stats --workspace honors both file overrides, without creating an index or
   assert.deepEqual(JSON.parse(result.stdout), summarizeWorkspace({ tracker, pipeline }));
   for (const flag of ['--summary', '--prune']) {
     const conflict = cli(flag);
-    assert.notEqual(conflict.status, 0);
+    assert.equal(conflict.status, 1, conflict.stderr);
     assert.equal(conflict.stdout, '');
   }
   assert.deepEqual(readdirSync(root).sort(), ['custom.md', 'lane.md']);
