@@ -4,6 +4,8 @@ Career-ops includes a local-first web interface located in the `web/` directory.
 
 ---
 
+Connecting from a second device? Follow [One private dashboard, two devices](PRIVATE_SELF_HOSTING.md) to test an SSH forward and restore a fictional tracker before moving personal data.
+
 ## Getting Started
 
 The web UI needs the main career-ops packages and its own. Install both once, from the career-ops folder:
