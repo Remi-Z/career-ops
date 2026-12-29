@@ -49,6 +49,48 @@ example `git worktree add ../my-plugin-worktrees/fix-1`. A community plugin
 cannot rely on that skip: `plugins.mjs add` refuses any plugin that contains a
 `node_modules` directory, so registry plugins stay dependency-free.
 
+### Aggregate access for workspace-mcp
+
+Read-only does not mean anonymous. The [workspace-mcp server](https://github.com/theridgerugby/career-ops-plugin-workspace-mcp)
+can return employer names, job URLs and absolute paths. The stdio process
+runs separately from the export hook: disabling the hook does not stop a
+client-launched server.
+
+**Compatibility:** the [registry pin](../plugins-registry/workspace-mcp.json)
+at version 0.1.2 does **not** implement `--summary-only`. The configuration
+below is for a reviewed build that explicitly supports this proposed option.
+Check `node /opt/workspace-mcp/bin/server.mjs --help` first. If it is absent,
+do not connect a restricted client. Never retry without the flag.
+
+```json
+{
+  "mcpServers": {
+    "career-counts": {
+      "command": "node",
+      "args": [
+        "/opt/workspace-mcp/bin/server.mjs",
+        "--summary-only",
+        "--code-root", "/opt/career-ops",
+        "--data-root", "/srv/career-data"
+      ]
+    }
+  }
+}
+```
+
+Replace the absolute paths with the trusted server, code and data locations.
+Test against fictional files first. Both the tracker and inbox must exist;
+empty files represent zero rows. Restart and refresh the client's tools.
+Only `workspace_summary` should appear. Confirm that a direct call to
+`list_jobs`, `get_job` or `get_application_files` fails even with cached
+tool definitions. Expect only totals and canonical status counts; unknown
+labels contribute to `other`. No row contents, paths, IDs or diagnostics
+should appear, including in errors.
+
+A connected client may send counts to its model provider. The operator must
+control the launch command. A client that can edit it, use a second unrestricted
+connection or read the files directly is **not** isolated by this setting.
+
 ## Writing a plugin
 
 ```bash
