@@ -28,7 +28,6 @@ import { localToday } from './lib/local-today.mjs';
 import { resolveColumns, parseTrackerRow, parseScore } from './tracker-parse.mjs';
 import { normalizeStatus, analyzeFromContent, loadFollowupsEnabled, parseFollowups } from './followup-cadence.mjs';
 import { getCareerOpsRoot, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
-import { readWorkspaceSummary } from './lib/workspace-summary.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseStatusLogStages, recoverFunnelStages } from './funnel-stages.mjs';
 export { parseStatusLogStages } from './funnel-stages.mjs';
@@ -843,6 +842,8 @@ if (isMainModule(import.meta.url)) {
       console.error('Use --workspace on its own.');
       process.exitCode = 1;
     } else {
+      // Keep the optional reader out of cadence and funnel imports.
+      const { readWorkspaceSummary } = await import('./lib/workspace-summary.mjs');
       const counts = readWorkspaceSummary({ trackerPath: APPS_FILE, pipelinePath: resolvePipelinePath(DATA_ROOT) });
       console.log(JSON.stringify(counts, null, 2));
     }
