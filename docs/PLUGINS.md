@@ -25,6 +25,8 @@ keys must be in your `.env`. `node doctor.mjs` shows what's missing.
 LinkedIn job alerts do not need a plugin. Paste the email on the dashboard, or
 run `node linkedin-import.mjs`. See [Add LinkedIn jobs](LINKEDIN_JOBS.md).
 
+For a private client connection to an existing workspace, see [MCP over SSH](REMOTE_MCP.md). The optional community server runs separately from plugin hooks.
+
 ### Trust badges
 
 | Badge | Meaning |
