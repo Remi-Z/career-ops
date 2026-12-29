@@ -2458,7 +2458,22 @@ Aggregates lifetime pipeline stats into one JSON report. Stats include tracker, 
 node stats.mjs --summary             # returns human-readable table
 node stats.mjs                       # returns json
 ```
-On a fresh clone, with no data yet, the JSON format is as follows:
+
+Use `node stats.mjs --workspace` **on its own** for aggregate JSON without
+opening scan history, reports or documents. This uses
+[`lib/workspace-summary.mjs`](../lib/workspace-summary.mjs), which also accepts
+Markdown strings via `summarizeWorkspace({ tracker, pipeline })`.
+
+- `tracker.total` counts parsed, numbered applications. `tracker.byStatus` uses
+  canonical labels from `templates/states.yml` and groups unrecognized values
+  under `Unknown`. No tracker strings appear in the output.
+- `pipeline.actionable` counts open posting rows (URLs or local JDs), not unique
+  links. Checked, failed, expired, indented, pre-screen discard and Processed
+  rows do not count. This describes queue state, not posting liveness.
+- Both sections have a `source`: `ok` includes counts (zero for an empty file);
+  `missing` and `unreadable` omit counts. Each file is read independently.
+
+On a fresh clone, with no data yet, the default JSON format is as follows:
 
 ```
 {

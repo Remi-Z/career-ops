@@ -9,6 +9,7 @@ import { validateFlags } from './lib/cli-flags.mjs';
  * files only — no LLM cost anywhere.
  *
  * Run: node stats.mjs             (JSON to stdout)
+ *      node stats.mjs --workspace (only tracker and actionable pipeline counts)
  *      node stats.mjs --summary   (human-readable table)
  *
  * Sections degrade to null when their source file is missing, and
@@ -26,7 +27,8 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { resolveColumns, parseTrackerRow, parseScore } from './tracker-parse.mjs';
 import { normalizeStatus, analyzeFromContent, loadFollowupsEnabled, parseFollowups } from './followup-cadence.mjs';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
+import { readWorkspaceSummary } from './lib/workspace-summary.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseStatusLogStages, recoverFunnelStages } from './funnel-stages.mjs';
 export { parseStatusLogStages } from './funnel-stages.mjs';
@@ -822,10 +824,11 @@ function printSummary(stats, { followupsEnabled = true, migration = null } = {})
 
 // ── CLI flags + help ────────────────────────────────────────────────
 
-const KNOWN_FLAGS = ['--summary', '--prune', '--help', '-h'];
+const KNOWN_FLAGS = ['--workspace', '--summary', '--prune', '--help', '-h'];
 
 const USAGE = `Usage:
   node stats.mjs             # full JSON stats to stdout
+  node stats.mjs --workspace # only tracker and actionable pipeline counts (JSON; use alone)
   node stats.mjs --summary   # human-readable table
   node stats.mjs --prune     # include read-only portal recommendations (also with --summary)
   node stats.mjs --help|-h   # print this usage block and exit`;
@@ -835,13 +838,23 @@ if (isMainModule(import.meta.url)) {
 
   validateFlags(args, KNOWN_FLAGS, USAGE);
 
-  const stats = computeAllStats({ prune: args.includes('--prune') });
-  let migration = null;
-  if (args.includes('--summary') && stats.runs?.driftedRows > 0 && existsSync(SCAN_RUNS_FILE)) {
-    // Loaded only here: the migrator imports scan.mjs, which the plain stats run does not need.
-    const { migrateScanRuns } = await import('./migrate-scan-runs.mjs');
-    migration = migrateScanRuns(readFileSync(SCAN_RUNS_FILE, 'utf-8'));
+  if (args.includes('--workspace')) {
+    if (args.length !== 1) {
+      console.error('Use --workspace on its own.');
+      process.exitCode = 1;
+    } else {
+      const counts = readWorkspaceSummary({ trackerPath: APPS_FILE, pipelinePath: resolvePipelinePath(DATA_ROOT) });
+      console.log(JSON.stringify(counts, null, 2));
+    }
+  } else {
+    const stats = computeAllStats({ prune: args.includes('--prune') });
+    let migration = null;
+    if (args.includes('--summary') && stats.runs?.driftedRows > 0 && existsSync(SCAN_RUNS_FILE)) {
+      // Loaded only here: the migrator imports scan.mjs, which the plain stats run does not need.
+      const { migrateScanRuns } = await import('./migrate-scan-runs.mjs');
+      migration = migrateScanRuns(readFileSync(SCAN_RUNS_FILE, 'utf-8'));
+    }
+    if (args.includes('--summary')) printSummary(stats, { followupsEnabled: loadFollowupsEnabled(), migration });
+    else console.log(JSON.stringify(stats, null, 2));
   }
-  if (args.includes('--summary')) printSummary(stats, { followupsEnabled: loadFollowupsEnabled(), migration });
-  else console.log(JSON.stringify(stats, null, 2));
 }
