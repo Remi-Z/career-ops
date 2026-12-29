@@ -97,6 +97,7 @@
           - package.json
           - dashboard/go.mod
           - dashboard/go.sum
+          - mcp/package.json
           - scaffolder/package.json
           - web/package.json
           - web/package-lock.json
