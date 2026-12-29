@@ -33,6 +33,8 @@
  * Usage:
  *   node agent-inbox.mjs add "evaluate https://acme.com/jobs/42"
  *   node agent-inbox.mjs add "follow-up alert: 5 overdue" --supersede "follow-up alert:"
+ *   node agent-inbox.mjs add "draft a follow-up" --json
+ *   node agent-inbox.mjs get 1 --json
  *   node agent-inbox.mjs list [--all]                 # pending only, or every item
  *   node agent-inbox.mjs resolve 1 [--expect "Acme"] [--result "scored 4.3 — report 012"]
  */
@@ -43,7 +45,7 @@ import {
 import { dirname, join, resolve as resolvePath } from 'path';
 import { fileURLToPath } from 'url';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { appendLedgerRows, writeFileAtomic } from './tracker-utils.mjs';
+import { appendLedgerRows, CLI_EXIT, makeCliFailWith, writeFileAtomic } from './tracker-utils.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -57,8 +59,18 @@ const DEFAULT_REL = 'data/agent-inbox.md';
 // CAREER_OPS_INBOX still wins, and a relative value resolves against the
 // working directory like the other path overrides.
 const INBOX_OVERRIDE = process.env.CAREER_OPS_INBOX?.trim();
-const DATA_ROOT = INBOX_OVERRIDE ? null : getCareerOpsRoot();
-const PATH = INBOX_OVERRIDE ? resolvePath(INBOX_OVERRIDE) : join(DATA_ROOT, DEFAULT_REL);
+const cmd = process.argv[2];
+const args = process.argv.slice(3);
+const json = (cmd === 'add' || cmd === 'get') && hasFlag(args, '--json');
+const failReceipt = makeCliFailWith(json);
+let DATA_ROOT, PATH;
+try {
+  DATA_ROOT = INBOX_OVERRIDE ? null : getCareerOpsRoot();
+  PATH = INBOX_OVERRIDE ? resolvePath(INBOX_OVERRIDE) : join(DATA_ROOT, DEFAULT_REL);
+} catch (error) {
+  if (!json) throw error;
+  failReceipt(CLI_EXIT.USAGE, 'INVALID_ROOT', 'Cannot resolve the inbox data root.');
+}
 
 const HEADER = [
   '# Agent Inbox',
@@ -102,7 +114,7 @@ function ensureGitignored() {
 
 function oneLine(s) {
   // markdown-checklist-safe: collapse newlines to a single bullet line while preserving tabs
-  return String(s ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+  return String(s ?? '').replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ').trim();
 }
 
 // MUST be called with the queue lock held — see add(). Creating the file is
@@ -131,10 +143,9 @@ function ensureFile() {
 // Parse the checklist into items, in file order. `num` is the stable 1-based
 // item number used by `list` and `resolve` — it is the position in the FULL
 // list, so resolving an item never renumbers the others.
-function parseItems() {
-  if (!existsSync(PATH)) return [];
+function parseItems(contents = existsSync(PATH) ? readFileSync(PATH, 'utf8') : '') {
   const items = [];
-  readFileSync(PATH, 'utf8').split('\n').forEach((line, i) => {
+  contents.split('\n').forEach((line, i) => {
     const m = /^- \[([ xX])\]\s*(.*)$/.exec(line.trim());
     if (m) items.push({ num: items.length + 1, line: i, done: m[1].toLowerCase() === 'x', text: m[2] });
   });
@@ -196,14 +207,31 @@ function optAll(name) {
   return values;
 }
 
-async function add() {
+function printReceipt(item, state) {
+  process.stdout.write(JSON.stringify({ item, state }) + '\n');
+}
+
+function get(args) {
+  if (!json && args.length === 1 && ['--help', '-h'].includes(args[0])) return process.stdout.write(USAGE);
+  const [raw] = args;
+  const n = Number(raw);
+  if (args.length !== 1 || !/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(n)) {
+    failReceipt(CLI_EXIT.USAGE, 'INVALID_ITEM', 'get needs one positive decimal item number.');
+  }
+  const item = parseItems()[n - 1];
+  if (!item) failReceipt(CLI_EXIT.NOT_FOUND, 'NOT_FOUND', 'No such inbox item.');
+  const state = item.done ? 'resolved' : 'pending';
+  if (json) return printReceipt(n, state);
+  process.stdout.write(`#${n}: ${state}\n`);
+}
+
+async function add(args) {
   // `--supersede <prefix>` is a flag of `add`, not part of the request, so it is
   // taken out of the arguments before they are joined into the item text. Both
   // spellings are read through lib/cli-flags.mjs. Found with indexOf() before,
   // `--supersede=<prefix>` was joined into the request text instead, and the
   // pending items it named stayed pending. Every occurrence is checked and taken
   // out; the first one's prefix is used.
-  const args = process.argv.slice(3);
   let supersede = null;
   let at;
   while ((at = args.findIndex((arg) => hasFlag([arg], '--supersede'))) !== -1) {
@@ -217,6 +245,7 @@ async function add() {
     supersede ??= value;
     args.splice(at, spaced ? 2 : 1);
   }
+  if (json && args.some((arg) => arg.startsWith('--'))) fail('add received an unexpected flag.');
   const text = oneLine(args.join(' '));
   if (!text) fail('add needs a request, e.g. node agent-inbox.mjs add "evaluate https://..."');
   // Append rather than rewrite. This is the queue's concurrent path — anything
@@ -273,15 +302,21 @@ async function add() {
   // Resolved items are never touched, and the prefix is matched against the
   // request, not the stamp, so a mid-sentence mention does not match.
   const superseded = [];
+  let number;
   await withPipelineLock(PATH, () => {
     ensureFile();
     // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
-    const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
+    const contents = readFileSync(PATH, 'utf8');
+    const eol = contents.includes('\r\n') ? '\r\n' : '\n';
+    // Count under the same lock as the write. Superseding ticks old rows
+    // without removing them, so both paths append at the same position.
+    const items = json || supersede !== null ? parseItems(contents) : null;
+    if (json) number = items.length + 1;
     const item = `- [ ] ${stamp()} — ${text}`;
     if (supersede !== null) {
-      const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
+      const matches = items.filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
       if (matches.length) {
-        const lines = readFileSync(PATH, 'utf8').split('\n');
+        const lines = contents.split('\n');
         for (const it of matches) {
           lines[it.line] = tickLine(lines[it.line], 'superseded by a newer item');
           superseded.push(it);
@@ -297,6 +332,7 @@ async function add() {
     }
     appendLedgerRows(PATH, `${item}${eol}`, { rollback: 'own', eol });
   }, { timeoutMs: 30_000 });
+  if (json) return printReceipt(number, 'pending');
   for (const it of superseded) process.stdout.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
   process.stdout.write(`Queued: ${text}\n`);
 }
@@ -481,13 +517,15 @@ async function clearResolved() {
 }
 
 function fail(msg) {
+  if (json) failReceipt(CLI_EXIT.USAGE, 'INVALID_ARGUMENT', msg);
   process.stderr.write(`agent-inbox.mjs: ${msg}\n`);
   process.exit(1);
 }
 
 const USAGE =
   'Usage:\n' +
-  '  node agent-inbox.mjs add "evaluate https://acme.com/jobs/42" [--supersede "prefix"]\n' +
+  '  node agent-inbox.mjs add "evaluate https://acme.com/jobs/42" [--supersede "prefix"] [--json]\n' +
+  '  node agent-inbox.mjs get <n> [--json]\n' +
   '  node agent-inbox.mjs list [--all]\n' +
   '  node agent-inbox.mjs resolve <n> [--expect "substring"] [--expect-exact "exact request"] [--expect-stamp "<stamp|none>"] [--result "..."]\n' +
   '  node agent-inbox.mjs reopen <n> [--expect "substring"] [--expect-exact "exact request"] [--expect-stamp "<stamp|none>"]\n' +
@@ -503,9 +541,23 @@ const USAGE =
   '--supersede resolves pending items whose request starts with the prefix,\n' +
   'then queues the new one (for a job that re-queues the same alert).\n';
 
-const cmd = process.argv[2];
-if (cmd === 'add') await add();
-else if (cmd === 'list') list();
+if (cmd === 'add' || cmd === 'get') {
+  if (json) {
+    const i = args.indexOf('--json');
+    if (i < 0 || args[i - 1] === '--supersede' || hasFlag(args.slice(i + 1), '--json')) {
+      fail('Use --json once as a standalone flag.');
+    }
+    args.splice(i, 1);
+  }
+  try {
+    if (cmd === 'add') await add(args);
+    else get(args);
+  } catch (error) {
+    if (!json) throw error;
+    // Filesystem and lock exceptions may include private paths.
+    failReceipt(CLI_EXIT.USAGE, 'INBOX_ERROR', 'Cannot access the inbox.');
+  }
+} else if (cmd === 'list') list();
 else if (cmd === 'resolve') await resolve();
 else if (cmd === 'reopen') await reopen();
 else if (cmd === 'delete') await remove();
